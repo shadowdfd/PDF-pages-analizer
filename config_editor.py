@@ -6,7 +6,8 @@ import yaml
 from pathlib import Path
 from typing import Dict, Any
 
-from defaults import DEFAULT_SETTINGS, DEFAULT_FORMATS, DEFAULT_ADDFORMATS
+from modules.defaults import DEFAULT_SETTINGS, DEFAULT_FORMATS, DEFAULT_ADDFORMATS
+from modules.print_settings import PrintSettings
 import setting
 
 pt_to_mm = setting.pt_to_mm
@@ -195,6 +196,8 @@ class ConfigEditor(tk.Toplevel):  # ✅ Наследуемся от Toplevel!
         # Вкладка "Основные настройки"
         main_frame = ttk.Frame(notebook)
         notebook.add(main_frame, text="Основные настройки")
+        print_settings = PrintSettings(notebook)
+        notebook.add(print_settings, text="Печать и материалы")
 
 ######### Параметр допуска распознавания форматов
         tolerance_frame = ttk.Frame(main_frame, borderwidth=1, relief=tk.SOLID, padding=5)

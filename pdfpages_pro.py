@@ -25,8 +25,10 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
-from defaults import DEFAULT_CONFIG, DEFAULT_SETTINGS, DEFAULT_FORMATS
-from treeview_tab import TreeviewTab
+from modules.defaults import DEFAULT_CONFIG, DEFAULT_SETTINGS, DEFAULT_FORMATS
+from modules.treeview_tab import TreeviewTab
+from modules.print_calculation_tab import PrintCalculationTab
+from modules.print_settings import remembered_directory, remember_directory
 
 pt_to_mm = setting.pt_to_mm
 font_face = setting.font_face
@@ -159,6 +161,12 @@ class PDFAnalyzer:
                     return name, f"{int(sw)}x{int(sh)}"
                 return name, f"{int(sh)}x{int(sw)}"
         
+        # Нестандартные страницы, помещающиеся на A4 при любом повороте,
+        # учитываются как A4. Уже распознанные стандарты сохраняют своё имя.
+        short_side, long_side = sorted((w_mm, h_mm))
+        if 0 < short_side <= 210 and long_side <= 297:
+            return "A4", "210x297"
+
         # НЕСТАНДАРТНЫЙ формат
         size_key = f"{int(w_mm)}x{int(h_mm)}"
         
@@ -930,6 +938,7 @@ class MainWindow:
             self._set_stats_text(report_text)
             self._update_roll_visualization(df, roll_summary)
             self.treeview_tab.update_data(df=df, summary=summary, roll_summary=roll_summary)  # Обновляем древовидную вкладку
+            self.print_calculation_tab.update_data(df)
         else:
             self._set_stats_text("Выберите файл или папку для анализа PDF документов.")
 
@@ -939,7 +948,8 @@ class MainWindow:
         icon_names = [
             "pdf_file", "folder", "settings", "help", "copy", "save", "order", "cur_settings", "formats16", "margin16", "order16", "icon", "icon48",
             "pdf_file16", "plotter16", "roll16", "sheet16", "laser16", "bw16", "color16", "add_file", "add_folder",
-            "openfolder", "formats", "margin","select","txt_report","exit", "xlsx", "diagram", "report", "diagram16", "report16", "text-file"
+            "openfolder", "formats", "margin","select","txt_report","exit", "xlsx", "diagram", "report", "diagram16", "report16", "text-file",
+            "refresh", "refresh16", "calculating", "clock16"
         ]
         self.icons = {
             name: tk.PhotoImage(
@@ -1039,6 +1049,10 @@ class MainWindow:
         # Вкладка 1: Сводка по форматам (древовидная таблица)
         self.treeview_tab = TreeviewTab(self.notebook, font_face=font_face, app=self)
         self.notebook.add(self.treeview_tab.frame, text=" Сводка по форматам", image=self.icons["report16"], compound="left")
+
+        self.print_calculation_tab = PrintCalculationTab(self.notebook, self.analyzer, self.icons)
+        self.notebook.add(self.print_calculation_tab.frame, text=" Расчёт времени",
+                          image=self.icons["clock16"], compound="left")
 
         # Вкладка 2: Визуализация рулонов
         viz_tab = ttk.Frame(self.notebook)
@@ -1469,21 +1483,35 @@ class MainWindow:
     # ---------- обработчики кнопок ----------
 
     def on_open_file(self):
-        path = filedialog.askopenfilename(
-            title="Выберите PDF-файл",
-            filetypes=[("PDF files", "*.pdf")]
-        )
+        options = self._directory_options("input_directory")
+        path = filedialog.askopenfilename(title="Выберите PDF-файл",
+                                          filetypes=[("PDF files", "*.pdf")], **options)
         if not path:
             return
+        self._remember_directory("input_directory", Path(path).resolve().parent)
         self._run_analysis(path)
 
     def on_open_folder(self):
-        path = filedialog.askdirectory(
-            title="Выберите папку с PDF-файлами"
-        )
+        options = self._directory_options("input_directory")
+        path = filedialog.askdirectory(title="Выберите папку с PDF-файлами", **options)
         if not path:
             return
+        self._remember_directory("input_directory", Path(path).resolve())
         self._run_analysis(path)
+
+    def _directory_options(self, key):
+        try:
+            folder = remembered_directory(key)
+            return {"initialdir": folder} if folder else {}
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            messagebox.showwarning("Настройки папок", f"Не удалось прочитать сохранённую папку:\n{e}", parent=self.root)
+            return {}
+
+    def _remember_directory(self, key, folder):
+        try:
+            remember_directory(key, folder)
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            messagebox.showwarning("Настройки папок", f"Не удалось запомнить папку:\n{e}", parent=self.root)
 
     def _run_analysis(self, path):
         clean_paths = self._normalize_input_paths(path)
@@ -1572,6 +1600,7 @@ class MainWindow:
             self._set_stats_text(report_text)
             self._update_roll_visualization(combined_df, combined_roll)
             self.treeview_tab.update_data(df=combined_df, summary=combined_summary, roll_summary=combined_roll)  # Обновляем древовидную вкладку
+            self.print_calculation_tab.update_data(combined_df)
             self.progress['value'] = self.progress['maximum']
             self.status_label.config(text="Готово!")
             self.root.update_idletasks()
@@ -1610,6 +1639,7 @@ class MainWindow:
             self._set_stats_text(report_text)
             self._update_roll_visualization(df, roll_summary)
             self.treeview_tab.update_data(df=df, summary=summary, roll_summary=roll_summary)  # Обновляем древовидную вкладку
+            self.print_calculation_tab.update_data(df)
         except Exception as e:
             messagebox.showerror("Ошибка", f"Ошибка обработки:\n{e}")
 
@@ -1698,7 +1728,9 @@ class MainWindow:
 
         info_text = (
             "Главная цель — быстро определить размеры, форматы и цветность страниц PDF,\n"
-            "а затем сформировать сводку и Excel-отчёт для дальнейшей обработки."
+            "а затем сформировать сводку и Excel-отчёт для дальнейшей обработки.\n"
+            "А также рассчитать приблизительное время печати и расход материалов на основе \n"
+            "анализа страниц.\n"
             "\n"
             "Инструмент разработан для отдела выпуска компании СП-Инновация.\n"
             "\n"            
@@ -1752,22 +1784,15 @@ class MainWindow:
         steps_heading.pack(fill=tk.X, pady=(0, 0))
 
         steps = (
-            "1. Откройте файлы PDF для анализа одним из способов:\n"
-            "       а. Нажмите «Открыть файл» для анализа одного PDF.\n"
-            "       б. Нажмите «Открыть папку» для анализа всех PDF в выбранной папке\n"
-            "           включая вложенные подпапки.\n"
-            "       в. Забосьте файлы или папки прямо в окно программы.\n"
-            "2. После обработки программа создаёт Excel-файл с листами: «Все страницы»,\n"
-            "   «Сводка ЕСКД» и «Сводка по рулонам».\n"
-            "3. Форматы распознаются по ГОСТ 2.301-68 (A0, A1, A4×3 и т.д.).\n"
-            "   А также по собственным стандартам, настроенными в настройках.\n"
-            "4. В основном окне отображается текстовый отчёт; его можно выделить и скопировать.\n"
-            "5. Параметры допуска и список стандартных форматов задаются в настройках,\n"
-            "   а также могут быть заданы в config.yaml (текстовый файл).\n"
-            "6. При запуске с параметром пути (файл или папка) обработка выполняется сразу\n"
-            "   (режим CLI).\n"
-            "7. Если станет скучно, то попробуй вспомнить чит-коды из DOOM и вводить их на \n"
-            "   клавиатуре, пока открыто окно помощи."
+            "1. Откройте PDF или папку с PDF либо перетащите их в окно.\n"
+            "2. Изучите сводку, загрузку рулонов и отчёт; сохраните XLSX или TXT.\n"
+            "3. В настройках задайте форматы, принтеры и материалы.\n"
+            "4. На вкладке «Расчёт времени» выберите устройства и число экземпляров,\n"
+            "   проверьте параметры этапов и сохраните отчёт TXT или PDF.\n"
+            "5. Расчёт времени и материалов приблизительный.\n"
+            "6. При запуске с путём к файлу или папке анализ начинается сразу.\n"
+            "7. В окне помощи можно вводить чит-коды из DOOM. Найди все 4, которые сработают"
+            
         )
 
         steps_label = tk.Label(
@@ -1922,6 +1947,7 @@ class MainWindow:
             editor.wait_window()  # ждем закрытия
             print("✅ ConfigEditor закрыт")
             self.refresh_config()  # перезагружаем настройки
+            self.print_calculation_tab.reload()
         except ImportError as e:
             messagebox.showerror("Ошибка", f"Не найден config_editor.py:\n{str(e)}")
 
@@ -1967,13 +1993,22 @@ class MainWindow:
         df, summary, out_path, roll_summary = self.last_result
         report_text = self.stats_text.get("1.0", tk.END).strip()
         
-        # Имя файла: тот же base_name + _report.txt
         base_name = Path(out_path).stem
-        txt_path = Path(out_path).parent / f"{base_name}_report.txt"
+        options = self._directory_options("report_directory")
+        if not options:
+            options["initialdir"] = str(Path(out_path).parent)
+        chosen = filedialog.asksaveasfilename(
+            parent=self.root, title="Сохранить текстовый отчёт",
+            initialfile=f"{base_name}_report.txt", defaultextension=".txt",
+            filetypes=[("Текстовый файл", "*.txt")], **options)
+        if not chosen:
+            return
+        txt_path = Path(chosen)
         
         try:
             with open(txt_path, 'w', encoding='utf-8-sig') as f:
                 f.write(report_text)
+            self._remember_directory("report_directory", txt_path.resolve().parent)
             self._open_report_file(str(txt_path))
             self.status_label.config(text=f"Текстовый отчёт сохранён и открыт: {txt_path.name}")
         except Exception as e:
@@ -1987,10 +2022,20 @@ class MainWindow:
         
         df, summary, out_path, roll_summary = self.last_result
         
+        options = self._directory_options("report_directory")
+        if not options:
+            options["initialdir"] = str(Path(out_path).parent)
+        chosen = filedialog.asksaveasfilename(
+            parent=self.root, title="Сохранить Excel-отчёт",
+            initialfile=Path(out_path).name, defaultextension=".xlsx",
+            filetypes=[("Excel", "*.xlsx")], **options)
+        if not chosen:
+            return
         try:
-            self.analyzer.save_excel_safe(Path(out_path), df, summary, roll_summary)
-            self._open_report_file(out_path)
-            self.status_label.config(text=f"Excel-отчёт сохранён и открыт: {Path(out_path).name}")
+            saved_path = self.analyzer.save_excel_safe(Path(chosen), df, summary, roll_summary)
+            self._remember_directory("report_directory", Path(saved_path).resolve().parent)
+            self._open_report_file(saved_path)
+            self.status_label.config(text=f"Excel-отчёт сохранён и открыт: {Path(saved_path).name}")
         except Exception as e:
             messagebox.showerror("Ошибка", f"Не удалось сохранить или открыть Excel-отчёт:\n{e}")
 
@@ -2011,7 +2056,7 @@ class MainWindow:
             return
         
         _, _, out_path, _ = self.last_result
-        folder_path = str(Path(out_path).parent)
+        folder_path = self._directory_options("report_directory").get("initialdir", str(Path(out_path).parent))
         
         try:
             # Открываем папку в стандартном проводнике
@@ -2130,6 +2175,7 @@ class MainWindow:
 
         # Обновляем древовидную вкладку
         self.treeview_tab.update_data(df=df, summary=summary, roll_summary=roll_summary)
+        self.print_calculation_tab.update_data(df, preserve=True)
 
     # ---------- пасхалка ----------
 
@@ -2141,16 +2187,16 @@ class MainWindow:
         """
         try:
             if game_type == 'snake':
-                from snake_game import launch_snake_game
+                from modules.snake_game import launch_snake_game
                 launch_snake_game(parent=self.root)
             elif game_type == 'tetris':
-                from tetris_game import launch_tetris_game
+                from modules.tetris_game import launch_tetris_game
                 launch_tetris_game(parent=self.root)
             elif game_type == 'arkanoid':
-                from arkanoid_game import launch_arkanoid_game
+                from modules.arkanoid_game import launch_arkanoid_game
                 launch_arkanoid_game(parent=self.root)
             elif game_type == 'galaga':
-                from galaga_game import launch_galaga_game
+                from modules.galaga_game import launch_galaga_game
                 launch_galaga_game(parent=self.root)
         except ImportError as e:
             messagebox.showerror("Ошибка", f"Не найден модуль игры:\n{str(e)}")
